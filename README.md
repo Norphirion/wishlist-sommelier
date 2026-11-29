@@ -1,6 +1,8 @@
 # Wishlist Sommelier
 
 A [Millennium](https://steambrew.app/) plugin that adds a **Worth It** sort to your Steam wishlist: the games you would enjoy most, at the best moment to buy them.
+<img width="1226" height="846" alt="image" src="https://github.com/user-attachments/assets/2fd371af-d38d-473d-85e4-87fed5853041" />
+
 
 ## What it does
 
