@@ -13,3 +13,4 @@ dist/
 
 # Internal design notes and measurements (personal data), kept out of the public repository.
 docs/
+CLAUDE.md

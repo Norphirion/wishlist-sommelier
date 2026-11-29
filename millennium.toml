@@ -11,3 +11,8 @@ sources = ["backend/**/*.lua"]
 
 [webkit]
 entry = "webkit/index.ts"
+
+[dev]
+# Restart the plugin after each local build (starlight pack/watch without --of).
+auto_restart = true
+reload_steamui_when = "never"
