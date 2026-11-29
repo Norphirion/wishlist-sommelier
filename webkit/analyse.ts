@@ -17,8 +17,17 @@ export interface Progress {
 	total: number;
 }
 
+export interface RankInputs {
+	wishlist: number[];
+	items: Record<number, StoreItem>;
+	tastes: Record<number, Taste>;
+	lowest: Record<number, number>;
+}
+
 export interface Analysis {
 	ranked: Ranked[];
+	/** What the ranking was made from, to re-rank instantly when the slider moves. */
+	inputs: RankInputs;
 	names: Record<number, string>;
 	tasteUpdatedAt: number;
 	pricesUpdatedAt: number;
@@ -35,7 +44,7 @@ interface LowestReply {
 	error?: string;
 }
 
-export async function analyse(session: Session, opts: { force?: boolean }, onProgress: (p: Progress) => void): Promise<Analysis> {
+export async function analyse(session: Session, opts: { force?: boolean; dealShare?: number }, onProgress: (p: Progress) => void): Promise<Analysis> {
 	const now = Date.now();
 	const cache: CacheData = loadCache(session.steamid);
 	const tasteStale = opts.force || now - cache.taste.updatedAt > TASTE_TTL_MS;
@@ -125,7 +134,8 @@ export async function analyse(session: Session, opts: { force?: boolean }, onPro
 	for (const [id, v] of Object.entries(cache.lowest.games)) if (v != null) lowest[Number(id)] = v;
 
 	return {
-		ranked: rank(wishlist, cache.prices.games, cache.taste.games, lowest),
+		ranked: rank(wishlist, cache.prices.games, cache.taste.games, lowest, opts.dealShare),
+		inputs: { wishlist, items: cache.prices.games, tastes: cache.taste.games, lowest },
 		names: cache.taste.names,
 		tasteUpdatedAt: cache.taste.updatedAt,
 		pricesUpdatedAt: cache.prices.updatedAt,

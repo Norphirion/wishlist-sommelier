@@ -5,26 +5,40 @@
  * and so on). It only acts on the wishlist page.
  */
 
-import { Analysis, analyse } from './analyse';
+import { Analysis, RankInputs, analyse } from './analyse';
 import { Bar } from './bar';
 import { applyOrder, restoreOrder } from './bridge';
 import { Texts, textsFor } from './i18n';
 import { SortMenu, findSortMenu, installOption, setLabel, waitForSortMenu } from './menu';
 import { Reasons } from './reasons';
+import { DEAL_SHARE, rank } from './score';
 import { Session, getSession } from './steam';
 
 const WISHLIST_PATH = /^\/wishlist\//;
 const SORT_PARAM = 'worthit';
 const MEMORY_KEY = 'wishlist-sommelier:v1:active';
+const SHARE_KEY = 'wishlist-sommelier:v1:dealShare';
+
+function savedDealShare(): number {
+	const v = Number(localStorage.getItem(SHARE_KEY));
+	return localStorage.getItem(SHARE_KEY) != null && v >= 0 && v <= 1 ? v : DEAL_SHARE;
+}
 
 class App {
 	private active = false;
 	private running = false;
 	private bar: Bar;
 	private reasons: Reasons;
+	private dealShare = savedDealShare();
+	private inputs: RankInputs | null = null;
+	private slideTimer: ReturnType<typeof setTimeout> | null = null;
 
-	constructor(private session: Session, private texts: Texts, private menu: SortMenu) {
-		this.bar = new Bar(texts, () => this.menu.button, () => this.run(true));
+	/**
+	 * @param initialSort the sort asked for in the address when the page opened,
+	 * read before Steam rewrites the address with its own remembered sort.
+	 */
+	constructor(private session: Session, private texts: Texts, private menu: SortMenu, private initialSort: string | null) {
+		this.bar = new Bar(texts, () => this.menu.button, () => this.run(true), (share) => this.slide(share));
 		this.reasons = new Reasons(texts);
 	}
 
@@ -50,14 +64,13 @@ class App {
 
 	/** Worth It in the address, or chosen last time and no Steam sort asked for in the address. */
 	private shouldStartActive(): boolean {
-		const sort = new URLSearchParams(location.search).get('sort');
-		if (sort === SORT_PARAM) return true;
-		return sort == null && localStorage.getItem(MEMORY_KEY) === '1';
+		if (this.initialSort === SORT_PARAM) return true;
+		return this.initialSort == null && localStorage.getItem(MEMORY_KEY) === '1';
 	}
 
-	private setAddress(worthIt: boolean) {
+	private setAddress() {
 		const url = new URL(location.href);
-		if (worthIt) url.searchParams.set('sort', SORT_PARAM);
+		url.searchParams.set('sort', SORT_PARAM);
 		history.replaceState(history.state, '', url);
 	}
 
@@ -65,10 +78,12 @@ class App {
 		if (!this.active) {
 			this.active = true;
 			localStorage.setItem(MEMORY_KEY, '1');
-			this.setAddress(true);
 			setLabel(this.menu, this.texts.option);
 		}
+		this.setAddress();
 		await this.run(false);
+		// Steam may rewrite the address with its own sort while loading.
+		setTimeout(() => { if (this.active) this.setAddress(); }, 1500);
 	}
 
 	async deactivate() {
@@ -81,13 +96,25 @@ class App {
 		await restoreOrder();
 	}
 
+	/** The slider moved: re-rank from the cached data, no network. */
+	private slide(share: number) {
+		this.dealShare = share;
+		localStorage.setItem(SHARE_KEY, String(share));
+		if (this.slideTimer) clearTimeout(this.slideTimer);
+		this.slideTimer = setTimeout(() => {
+			if (!this.active || !this.inputs) return;
+			const { wishlist, items, tastes, lowest } = this.inputs;
+			applyOrder(rank(wishlist, items, tastes, lowest, this.dealShare).map((r) => r.appid));
+		}, 150);
+	}
+
 	/** Analyses (from the cache when fresh) and shows the result. */
 	private async run(force: boolean) {
 		if (this.running || !this.active) return;
 		this.running = true;
 		let analysis: Analysis | null = null;
 		try {
-			analysis = await analyse(this.session, { force }, (progress) => {
+			analysis = await analyse(this.session, { force, dealShare: this.dealShare }, (progress) => {
 				// The first analysis can take close to a minute: show its progress.
 				if (progress.step !== 'done' && this.active) this.bar.show({ kind: 'progress', progress });
 			});
@@ -98,9 +125,10 @@ class App {
 		}
 		if (!this.active) return;
 		if (!analysis) {
-			this.bar.show({ kind: 'ready', updatedAt: Date.now(), rated: 0, notice: this.texts.failed });
+			this.bar.show({ kind: 'ready', updatedAt: Date.now(), rated: 0, dealShare: this.dealShare, notice: this.texts.failed });
 			return;
 		}
+		this.inputs = analysis.inputs;
 
 		await applyOrder(analysis.ranked.map((r) => r.appid));
 
@@ -117,6 +145,7 @@ class App {
 			kind: 'ready',
 			updatedAt: Math.min(analysis.tasteUpdatedAt || Date.now(), analysis.pricesUpdatedAt || Date.now()),
 			rated: analysis.ranked.filter((r) => r.group !== 'unavailable').length,
+			dealShare: this.dealShare,
 			notice: blocked ? this.texts.lowestBlocked(time) : undefined,
 		});
 	}
@@ -124,11 +153,13 @@ class App {
 
 export default async function main() {
 	if (!WISHLIST_PATH.test(window.location.pathname)) return;
+	// Read now: Steam rewrites the address with its remembered sort within a second.
+	const initialSort = new URLSearchParams(window.location.search).get('sort');
 	try {
 		const menu = await waitForSortMenu();
 		if (!menu) return;
 		const session = await getSession();
-		new App(session, textsFor(session.language), menu).start();
+		new App(session, textsFor(session.language), menu, initialSort).start();
 	} catch (e) {
 		console.error('[Wishlist Sommelier] start-up failed', e);
 	}

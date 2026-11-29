@@ -11,21 +11,24 @@ import type { Texts } from './i18n';
 const BAR_ID = 'wishlist-sommelier-bar';
 const ACCENT = 'rgb(75, 137, 239)';
 const MUTED = 'rgb(157, 172, 188)';
+const COUNT_TEXT = /^\s*\d[\d\s.,  ]*\s+\p{L}+\s*$/u;
 
 export type BarState =
 	| { kind: 'progress'; progress: Progress }
-	| { kind: 'ready'; updatedAt: number; rated: number; notice?: string };
+	| { kind: 'ready'; updatedAt: number; rated: number; dealShare: number; notice?: string };
 
-/** The "697 items" count: a short leaf text made of a number and one word, before the cards. */
-function findCountBlock(): HTMLElement | null {
-	const firstCard = document.querySelector('a[href*="/app/"]');
+/**
+ * The "697 items" count: the first short leaf text made of a number and one
+ * word after the Sort by button. Starting from the button skips the store's
+ * header and the search suggestions, which also hold game links.
+ */
+function findCountBlock(sortButton: HTMLButtonElement): HTMLElement | null {
 	const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
-	for (let n = walker.nextNode() as HTMLElement | null; n; n = walker.nextNode() as HTMLElement | null) {
-		if (firstCard && (n.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_PRECEDING)) break;
+	walker.currentNode = sortButton;
+	for (let n = walker.nextNode() as HTMLElement | null, i = 0; n && i < 400; n = walker.nextNode() as HTMLElement | null, i++) {
+		if (n.closest('[popover]')) continue;
 		if (n.children.length) continue;
-		if (/^\s*\d[\d\s.,  ]*\s+\p{L}+\s*$/u.test(n.textContent ?? '')) {
-			return n.parentElement?.parentElement?.parentElement ?? null;
-		}
+		if (COUNT_TEXT.test(n.textContent ?? '')) return n.parentElement?.parentElement?.parentElement ?? null;
 	}
 	return null;
 }
@@ -39,7 +42,12 @@ export class Bar {
 	private el: HTMLDivElement | null = null;
 	private state: BarState | null = null;
 
-	constructor(private texts: Texts, private sortButton: () => HTMLButtonElement, private onRefresh: () => void) {}
+	constructor(
+		private texts: Texts,
+		private sortButton: () => HTMLButtonElement,
+		private onRefresh: () => void,
+		private onSlide: (dealShare: number) => void,
+	) {}
 
 	show(state: BarState) {
 		this.state = state;
@@ -60,7 +68,7 @@ export class Bar {
 
 	private attach() {
 		if (this.el?.isConnected) return;
-		const anchor = findCountBlock();
+		const anchor = findCountBlock(this.sortButton());
 		if (!anchor) return;
 		this.el ??= document.createElement('div');
 		this.el.id = BAR_ID;
@@ -72,6 +80,11 @@ export class Bar {
 		const el = this.el, state = this.state, t = this.texts;
 		if (!el || !state) return;
 		el.replaceChildren();
+
+		const glass = document.createElement('span');
+		glass.textContent = '\u{1F377}';
+		glass.style.cssText = 'font-size:16px;flex:0 0 auto;';
+		glass.setAttribute('aria-hidden', 'true');
 
 		const text = document.createElement('div');
 		text.style.cssText = 'flex:1;display:flex;flex-direction:column;gap:6px;min-width:0;';
@@ -103,23 +116,55 @@ export class Bar {
 			text.append(line, track);
 			button.disabled = true;
 			button.style.opacity = '0.5';
-		} else {
-			text.style.gap = '2px';
-			const title = document.createElement('span');
-			title.style.cssText = 'font-size:12px;color:#fff;';
-			title.textContent = t.ready;
-			const sub = document.createElement('span');
-			sub.style.cssText = `font-size:11px;color:${MUTED};`;
-			sub.textContent = t.updated(t.ago(Date.now() - state.updatedAt), state.rated);
-			text.append(title, sub);
-			if (state.notice) {
-				const notice = document.createElement('span');
-				notice.style.cssText = `font-size:11px;color:${ACCENT};`;
-				notice.textContent = state.notice;
-				text.appendChild(notice);
-			}
-			button.addEventListener('click', () => this.onRefresh());
+			el.append(glass, text, button);
+			return;
 		}
-		el.append(text, button);
+
+		text.style.gap = '2px';
+		text.style.flex = '0 1 auto';
+		const title = document.createElement('span');
+		title.style.cssText = 'font-size:12px;color:#fff;';
+		title.textContent = t.ready;
+		const sub = document.createElement('span');
+		sub.style.cssText = `font-size:11px;color:${MUTED};`;
+		sub.textContent = t.updated(t.ago(Date.now() - state.updatedAt), state.rated);
+		text.append(title, sub);
+		if (state.notice) {
+			const notice = document.createElement('span');
+			notice.style.cssText = `font-size:11px;color:${ACCENT};`;
+			notice.textContent = state.notice;
+			text.appendChild(notice);
+		}
+		button.addEventListener('click', () => this.onRefresh());
+		el.append(glass, text, this.slider(state.dealShare), button);
+	}
+
+	/** Deals on the left, tastes on the right. The value shown is the taste share. */
+	private slider(dealShare: number): HTMLElement {
+		const t = this.texts;
+		const box = document.createElement('div');
+		box.style.cssText = 'flex:1;display:flex;align-items:center;justify-content:center;gap:10px;min-width:0;';
+		const left = document.createElement('span');
+		left.style.cssText = `font-size:11px;color:${MUTED};white-space:nowrap;`;
+		left.textContent = t.deals;
+		const right = document.createElement('span');
+		right.style.cssText = `font-size:11px;color:${MUTED};white-space:nowrap;`;
+		right.textContent = t.tastes;
+		const input = document.createElement('input');
+		input.type = 'range';
+		input.min = '0';
+		input.max = '100';
+		input.step = '5';
+		input.value = String(Math.round((1 - dealShare) * 100));
+		input.title = t.sliderHint;
+		input.setAttribute('aria-label', t.sliderHint);
+		input.style.cssText = `width:180px;accent-color:${ACCENT};cursor:pointer;`;
+		input.addEventListener('input', () => {
+			const share = 1 - Number(input.value) / 100;
+			if (this.state?.kind === 'ready') this.state.dealShare = share;
+			this.onSlide(share);
+		});
+		box.append(left, input, right);
+		return box;
 	}
 }

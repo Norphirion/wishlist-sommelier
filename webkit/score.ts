@@ -100,6 +100,7 @@ export function rank(
 	items: Record<number, StoreItem>,
 	tastes: Record<number, Taste>,
 	lowest: Record<number, number>,
+	dealShare: number = DEAL_SHARE,
 ): Ranked[] {
 	const sorted = Object.values(tastes).filter((t) => !t.unscored).map((t) => t.score).sort((a, b) => a - b);
 	const rankOf = (score: number | undefined) => {
@@ -123,7 +124,7 @@ export function rank(
 			return { appid, group: 'free', tasteRank, deal: null, parts: null, worthIt: tasteRank, reasons };
 		}
 		const d = dealOf(item, lowest[appid]);
-		return { appid, group: 'buyable', tasteRank, deal: d.score, parts: d.parts, worthIt: DEAL_SHARE * d.score + (1 - DEAL_SHARE) * tasteRank, reasons };
+		return { appid, group: 'buyable', tasteRank, deal: d.score, parts: d.parts, worthIt: dealShare * d.score + (1 - dealShare) * tasteRank, reasons };
 	});
 
 	const groupOrder: Record<Group, number> = { buyable: 0, free: 0, unavailable: 1 };
