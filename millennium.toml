@@ -1,0 +1,13 @@
+[plugin]
+id = "wishlist-sommelier"
+name = "Wishlist Sommelier"
+version = "0.1.0"
+author = "Norphirion"
+description = "Adds a Worth It sort to your Steam wishlist: the games you would enjoy most, at the best moment to buy them."
+
+[backend]
+entry = "backend/main.lua"
+sources = ["backend/**/*.lua"]
+
+[webkit]
+entry = "webkit/index.ts"

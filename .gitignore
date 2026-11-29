@@ -1,0 +1,15 @@
+node_modules/
+.DS_Store
+*.log
+.vscode/settings.json
+.idea/
+
+# Build output. starlight writes the packed plugin to dist/ and its generated
+# editor types to .millennium/ and .luarc.json. None of them belong in git.
+.millennium/
+.luarc.json
+dist/
+.millennium/lsp/
+
+# Internal design notes and measurements (personal data), kept out of the public repository.
+docs/
