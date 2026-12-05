@@ -1,6 +1,6 @@
 {
   "name": "wishlist-sommelier",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Adds a Worth It sort to your Steam wishlist",
   "type": "module",
   "author": "Norphirion",
@@ -9,7 +9,7 @@
     "dev": "starlight watch",
     "prebuild": "node -e \"require('fs').mkdirSync('dist',{recursive:true})\"",
     "build": "starlight pack --release --of dist",
-    "typecheck": "tsc --noEmit -p .",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.frontend.json",
     "prepare": "starlight lsp"
   },
   "devDependencies": {

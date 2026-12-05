@@ -72,6 +72,11 @@ export function installOption(menu: SortMenu, label: string, onWorthIt: () => vo
 	}
 }
 
+/** Takes the Worth It option out of the menu (on another player's wishlist). */
+export function removeOption() {
+	document.getElementById(OPTION_ID)?.remove();
+}
+
 /** Shows "Worth It" in the Sort by button, or gives the label back to Steam. */
 export function setLabel(menu: SortMenu, text: string | null) {
 	const native = menu.button.querySelector<HTMLElement>('span:not(#' + LABEL_ID + ')');

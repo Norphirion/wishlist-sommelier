@@ -1,29 +1,29 @@
 /**
  * Reading Steam data from the store page.
  *
- * Every call uses the store's own short-lived web API token, the same one the
- * store pages use. The token is a JWT whose `sub` claim is the user's SteamID.
+ * The store's `/um/` services, with the session cookies, in protobuf (see
+ * proto.ts). Achievements are not offered there: the Steam client reads them
+ * for us (frontend/index.tsx).
  */
 
-const API = 'https://api.steampowered.com';
+import { Fields, bool, callService, fixed64, message, num, string, sub, subs, text, uint } from './proto';
 
 export interface Session {
-	token: string;
 	steamid: string;
 	country: string;
 	language: string;
 }
 
-/** Reads the store's web API token, the SteamID it belongs to, country and language. */
-export async function getSession(): Promise<Session> {
-	const res = await fetch('/pointssummary/ajaxgetasyncconfig', { credentials: 'include' });
-	const json = await res.json();
-	const token: string | undefined = json?.data?.webapi_token;
-	if (!token) throw new Error('No web API token: is the user signed in?');
-	const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-	const country = decodeURIComponent(readCookie('steamCountry') ?? '').split('|')[0] || 'US';
-	const language = readCookie('Steam_Language') ?? 'english';
-	return { token, steamid: String(payload.sub), country, language };
+/** The store has no session for this user: the plugin cannot read their data. */
+export class NotSignedInError extends Error {
+	constructor() {
+		super('No store session: the user is not signed in to the Steam store');
+	}
+}
+
+/** Steam's language, from its cookie (also known before any session). */
+export function storeLanguage(): string {
+	return readCookie('Steam_Language') ?? 'english';
 }
 
 function readCookie(name: string): string | undefined {
@@ -34,20 +34,32 @@ function readCookie(name: string): string | undefined {
 		?.slice(name.length + 1);
 }
 
-/** GET with the input encoded as `input_json`. Some services only accept GET. */
-async function apiGet<T>(session: Session, path: string, input: unknown): Promise<T> {
-	const url = `${API}/${path}/v1/?access_token=${encodeURIComponent(session.token)}&input_json=${encodeURIComponent(JSON.stringify(input))}`;
-	const res = await fetch(url);
-	if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-	return (await res.json()).response as T;
+interface UserInfo {
+	logged_in?: boolean;
+	steamid?: string;
+	country_code?: string;
 }
 
-/** POST with the input encoded as `input_json`. Some services only accept POST. */
-async function apiPost<T>(session: Session, path: string, input: unknown): Promise<T> {
-	const url = `${API}/${path}/v1/?access_token=${encodeURIComponent(session.token)}`;
-	const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ input_json: JSON.stringify(input) }) });
-	if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-	return (await res.json()).response as T;
+/** The `data-userinfo` of a store page: the current page if it has one, else the small account page. */
+async function readUserInfo(): Promise<UserInfo | null> {
+	const parse = (raw: string | null | undefined) => {
+		try { return raw ? (JSON.parse(raw) as UserInfo) : null; } catch { return null; }
+	};
+	const here = parse(document.querySelector('[data-userinfo]')?.getAttribute('data-userinfo'));
+	if (here?.steamid) return here;
+	const res = await fetch('/account/', { credentials: 'include' });
+	// Without a session the account page sends to the sign-in page.
+	if (!res.ok || !new URL(res.url).pathname.startsWith('/account')) return null;
+	const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+	return parse(doc.querySelector('[data-userinfo]')?.getAttribute('data-userinfo'));
+}
+
+/** The signed-in user's SteamID, country and language. Throws NotSignedInError without a session. */
+export async function getSession(): Promise<Session> {
+	const info = await readUserInfo();
+	if (!info?.logged_in || !info.steamid) throw new NotSignedInError();
+	const cookieCountry = decodeURIComponent(readCookie('steamCountry') ?? '').split('|')[0];
+	return { steamid: info.steamid, country: info.country_code || cookieCountry || 'US', language: storeLanguage() };
 }
 
 function chunks<T>(items: T[], size: number): T[][] {
@@ -56,51 +68,36 @@ function chunks<T>(items: T[], size: number): T[][] {
 	return out;
 }
 
+export function batchCount(items: number, size: number): number {
+	return Math.ceil(items / size);
+}
+
 /** Called after each request, so the UI can show progress. */
 export type Tick = () => void;
 
 export async function getWishlist(session: Session): Promise<number[]> {
-	const r = await apiGet<{ items?: { appid: number }[] }>(session, 'IWishlistService/GetWishlist', { steamid: session.steamid });
-	return (r.items ?? []).map((i) => i.appid);
+	// CWishlist_GetWishlist_Request { fixed64 steamid = 1 } → { items = 1 { appid = 1 } }
+	const r = await callService('Wishlist/GetWishlist', fixed64(1, session.steamid));
+	return subs(r, 1).map((i) => num(i, 1)).filter(Boolean);
 }
 
-export interface Match {
-	sourceApp: number;
-	weight: number;
-}
-
-export interface Recommendation {
+export interface OwnedGame {
 	appid: number;
-	weight: number;
-	popularity: number;
-	matches: Match[];
+	/** Total play time, in minutes. */
+	minutes: number;
+	/** Unix time of the last session, 0 when unknown. */
+	lastPlayed: number;
 }
 
-export const RECOMMENDATION_BATCH = 100;
-
-/** Steam's recommendation engine, with its reasons. GET only, 100 games per call. */
-export async function getRecommendations(session: Session, appids: number[], tick: Tick): Promise<Recommendation[]> {
-	const out: Recommendation[] = [];
-	for (const batch of chunks(appids, RECOMMENDATION_BATCH)) {
-		const r = await apiGet<{ items?: any[] }>(session, 'IStoreAppSimilarityService/PrioritizeAppsForUser', {
-			steamid: session.steamid,
-			country_code: session.country,
-			ids: batch.map((appid) => ({ appid })),
-			debug: true,
-			include_owned_games: false,
-		});
-		for (const it of r.items ?? []) {
-			out.push({
-				appid: it.id?.appid,
-				weight: it.weight ?? 0,
-				popularity: it.debug_popularity?.popularity_factor ?? 1,
-				matches: (it.debug_matches ?? []).map((m: any) => ({ sourceApp: m.source_app, weight: m.weight ?? 0 })),
-			});
-		}
-		tick();
-	}
-	return out;
+export async function getOwnedGames(session: Session): Promise<OwnedGame[]> {
+	// CPlayer_GetOwnedGames_Request { steamid = 1, include_played_free_games = 3 }
+	// → { games = 2 { appid = 1, playtime_forever = 4, rtime_last_played = 11 } }
+	const r = await callService('Player/GetOwnedGames', [...uint(1, session.steamid), ...uint(3, true)]);
+	return subs(r, 2).map((g) => ({ appid: num(g, 1), minutes: num(g, 4), lastPlayed: num(g, 11) }));
 }
+
+/** A store tag of a game and its weight (the number of players who applied it). */
+export type Tag = [tagid: number, weight: number];
 
 export interface StoreItem {
 	appid: number;
@@ -111,43 +108,54 @@ export interface StoreItem {
 	price: number | null;
 	original: number | null;
 	discount: number;
+	/** The game's most applied tags, most applied first. */
+	tags: Tag[];
+	/** Number of user reviews and share of positive ones (0 to 100). */
+	reviews: number;
+	positive: number;
 }
 
 export const STORE_BATCH = 200;
+export const TAG_COUNT = 20;
 
-/** Names, prices and release state. */
+export function readItem(it: Fields): StoreItem {
+	const release = sub(it, 31);
+	const best = sub(it, 40);
+	const summary = sub(sub(it, 23) ?? {}, 1);
+	// Protobuf leaves out zero values: an offer without a final price costs 0 (a 100% discount).
+	const final = best ? num(best, 5) : null;
+	return {
+		appid: num(it, 9),
+		name: text(it, 6),
+		free: bool(it, 13),
+		comingSoon: bool(it, 34) || (release ? bool(release, 4) : false),
+		price: final,
+		original: best ? (best[6] ? num(best, 6) : final) : null,
+		discount: best ? num(best, 10) : 0,
+		tags: subs(it, 25).map((t) => [num(t, 1), num(t, 2)] as Tag),
+		reviews: summary ? num(summary, 1) : 0,
+		positive: summary ? num(summary, 2) : 0,
+	};
+}
+
+/** Names, prices, release state, tags and reviews. */
 export async function getStoreItems(session: Session, appids: number[], tick: Tick): Promise<StoreItem[]> {
 	const out: StoreItem[] = [];
 	for (const batch of chunks(appids, STORE_BATCH)) {
-		const r = await apiGet<{ store_items?: any[] }>(session, 'IStoreBrowseService/GetItems', {
-			ids: batch.map((appid) => ({ appid })),
-			context: { language: session.language, country_code: session.country },
-			data_request: { include_release: true },
-		});
-		for (const it of r.store_items ?? []) {
-			const best = it.best_purchase_option;
-			out.push({
-				appid: it.appid,
-				name: it.name ?? '',
-				free: !!it.is_free,
-				comingSoon: !!it.release?.is_coming_soon,
-				price: best ? Number(best.final_price_in_cents) : null,
-				original: best ? Number(best.original_price_in_cents ?? best.final_price_in_cents) : null,
-				discount: best?.discount_pct ?? 0,
-			});
+		// CStoreBrowse_GetItems_Request { ids = 1 { appid = 1 }, context = 2 { language = 1, country_code = 3 },
+		//   data_request = 3 { include_release = 2, include_tag_count = 8, include_reviews = 9 } }
+		const r = await callService('StoreBrowse/GetItems', [
+			...batch.flatMap((appid) => message(1, uint(1, appid))),
+			...message(2, [...string(1, session.language), ...string(3, session.country)]),
+			...message(3, [...uint(2, true), ...uint(8, TAG_COUNT), ...uint(9, true)]),
+		]);
+		for (const it of subs(r, 1)) {
+			const item = readItem(it);
+			if (item.appid) out.push(item);
 		}
 		tick();
 	}
 	return out;
-}
-
-/** Unix time each owned game was last played. */
-export async function getLastPlayed(session: Session): Promise<Record<number, number>> {
-	const r = await apiGet<{ games?: { appid: number; rtime_last_played?: number }[] }>(session, 'IPlayerService/GetOwnedGames', {
-		steamid: session.steamid,
-		include_played_free_games: true,
-	});
-	return Object.fromEntries((r.games ?? []).map((g) => [g.appid, g.rtime_last_played ?? 0]));
 }
 
 export interface Achievements {
@@ -157,21 +165,26 @@ export interface Achievements {
 
 export const ACHIEVEMENT_BATCH = 100;
 
-/** Achievement progress of the given games. POST only, 100 games per call. */
+/**
+ * Achievement progress of the given games, read by the Steam client (the store
+ * does not offer it). Empty when the client cannot answer: the ranking then
+ * goes without the completion bonus.
+ */
 export async function getAchievements(session: Session, appids: number[], tick: Tick): Promise<Record<number, Achievements>> {
 	const out: Record<number, Achievements> = {};
 	for (const batch of chunks(appids, ACHIEVEMENT_BATCH)) {
-		const r = await apiPost<{ achievement_progress?: any[] }>(session, 'IPlayerService/GetAchievementsProgress', {
-			steamid: session.steamid,
-			language: session.language,
-			appids: batch,
-		});
-		for (const a of r.achievement_progress ?? []) out[a.appid] = { unlocked: a.unlocked ?? 0, total: a.total ?? 0 };
+		try {
+			const raw: unknown = await frontend.getAchievements(session.steamid, session.language, JSON.stringify(batch));
+			// The client's reply may come wrapped as { type: 'string', value: '<json>' }.
+			const json = typeof raw === 'string' ? raw : (raw as { value?: unknown } | null)?.value;
+			const reply = (typeof json === 'string' ? JSON.parse(json) : json) as { appid: number; unlocked: number; total: number }[] | null;
+			for (const a of reply ?? []) out[a.appid] = { unlocked: a.unlocked, total: a.total };
+		} catch (e) {
+			console.warn('[Wishlist Sommelier] achievements unavailable', e);
+			tick();
+			break;
+		}
 		tick();
 	}
 	return out;
-}
-
-export function batchCount(items: number, size: number): number {
-	return Math.ceil(items / size);
 }

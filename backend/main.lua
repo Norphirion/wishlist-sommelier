@@ -2,7 +2,7 @@
 --
 -- The store page cannot reach third-party sites (the store's security policy
 -- blocks them), so every call to Augmented Steam goes through here. The Steam
--- data itself is read by the webkit side, with the store's own access token.
+-- data itself is read by the webkit side, through the store's own services.
 
 local logger     = require("logger")
 local millennium = require("millennium")

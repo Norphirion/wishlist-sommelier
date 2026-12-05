@@ -18,6 +18,8 @@ function pageMain(channel: string) {
 
 	const QUERY = 'WishlistSortedFiltered';
 	let order: number[] | null = null;
+	/** Only this account's list is reordered (the page also caches lists of other accounts visited). */
+	let steamid: string | null = null;
 	const originals = new Map<string, unknown>();
 	const MARK = '__wishlistSommelier';
 
@@ -43,7 +45,7 @@ function pageMain(channel: string) {
 	const applyAll = (client: any) => {
 		for (const q of client.getQueryCache().findAll({ queryKey: [QUERY] })) {
 			const data = q.state.data;
-			if (!data?.items) continue;
+			if (!data?.items || String(q.queryKey[1]) !== steamid) continue;
 			const key = JSON.stringify(q.queryKey);
 			// Already reordered by us: start again from Steam's copy.
 			const base = data[MARK] ? originals.get(key) : data;
@@ -80,11 +82,25 @@ function pageMain(channel: string) {
 		return true;
 	};
 
+	/** The account whose wishlist the page shows: the one of the list queries the page is watching. */
+	const owner = (c: any): string | null => {
+		for (const name of [QUERY, 'wishlistcategories']) {
+			const q = c.getQueryCache().findAll({ queryKey: [name] }).find((x: any) => x.getObserversCount() > 0);
+			if (q) return String(q.queryKey[1]);
+		}
+		return null;
+	};
+
 	window.addEventListener('message', (ev) => {
 		const msg = ev.data;
 		if (ev.source !== window || !msg || msg.channel !== channel || msg.from !== 'plugin') return;
-		const reply = (ok: boolean) => window.postMessage({ channel, from: 'page', id: msg.id, ok }, '*');
-		if (msg.type === 'apply') { order = msg.order; reply(withClient(applyAll)); }
+		const reply = (ok: boolean, value?: unknown) => window.postMessage({ channel, from: 'page', id: msg.id, ok, value }, '*');
+		if (msg.type === 'owner') {
+			let value: string | null = null;
+			const ok = withClient((c) => { value = owner(c); });
+			reply(ok && value != null, value);
+		}
+		if (msg.type === 'apply') { order = msg.order; steamid = msg.steamid; reply(withClient(applyAll)); }
 		if (msg.type === 'restore') { order = null; reply(withClient(restoreAll)); }
 	});
 	window.postMessage({ channel, from: 'page', type: 'ready' }, '*');
@@ -102,33 +118,43 @@ function inject() {
 	script.remove();
 }
 
-function call(type: 'apply' | 'restore', payload: object = {}): Promise<boolean> {
+function call(type: 'apply' | 'restore' | 'owner', payload: object = {}): Promise<{ ok: boolean; value?: unknown }> {
 	inject();
 	const id = nextId++;
 	return new Promise((resolve) => {
-		const timer = setTimeout(() => { window.removeEventListener('message', onReply); resolve(false); }, 3000);
+		const timer = setTimeout(() => { window.removeEventListener('message', onReply); resolve({ ok: false }); }, 3000);
 		function onReply(ev: MessageEvent) {
 			const msg = ev.data;
 			if (ev.source !== window || msg?.channel !== CHANNEL || msg.from !== 'page' || msg.id !== id) return;
 			clearTimeout(timer);
 			window.removeEventListener('message', onReply);
-			resolve(!!msg.ok);
+			resolve({ ok: !!msg.ok, value: msg.value });
 		}
 		window.addEventListener('message', onReply);
 		window.postMessage({ channel: CHANNEL, from: 'plugin', id, type, ...payload }, '*');
 	});
 }
 
-/** Shows the wishlist in this order (app ids). Retries while the page is still loading. */
-export async function applyOrder(order: number[]): Promise<boolean> {
+/** The SteamID of the account whose wishlist is shown, or null if the page has not loaded it within a few seconds. */
+export async function pageOwner(): Promise<string | null> {
 	for (let attempt = 0; attempt < 20; attempt++) {
-		if (await call('apply', { order })) return true;
+		const r = await call('owner');
+		if (r.ok) return String(r.value);
+		await new Promise((res) => setTimeout(res, 500));
+	}
+	return null;
+}
+
+/** Shows this account's wishlist in this order (app ids). Retries while the page is still loading. */
+export async function applyOrder(steamid: string, order: number[]): Promise<boolean> {
+	for (let attempt = 0; attempt < 20; attempt++) {
+		if ((await call('apply', { order, steamid })).ok) return true;
 		await new Promise((r) => setTimeout(r, 500));
 	}
 	return false;
 }
 
 /** Gives the list back to Steam. */
-export function restoreOrder(): Promise<boolean> {
-	return call('restore');
+export async function restoreOrder(): Promise<boolean> {
+	return (await call('restore')).ok;
 }

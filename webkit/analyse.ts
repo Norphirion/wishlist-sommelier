@@ -3,13 +3,13 @@
  */
 
 import { CacheData, LOWEST_FULL_REFRESH_MS, PRICES_TTL_MS, TASTE_TTL_MS, loadCache, saveCache } from './cache';
-import { Ranked, Taste, rank, tasteOf } from './score';
+import { MIN_MINUTES, PlayedGame, Ranked, Taste, rank, tastesOf } from './score';
 import {
-	ACHIEVEMENT_BATCH, RECOMMENDATION_BATCH, STORE_BATCH, Session, StoreItem, batchCount,
-	getAchievements, getLastPlayed, getRecommendations, getStoreItems, getWishlist,
+	ACHIEVEMENT_BATCH, STORE_BATCH, Session, StoreItem, batchCount,
+	getAchievements, getOwnedGames, getStoreItems, getWishlist,
 } from './steam';
 
-export type Step = 'wishlist' | 'taste' | 'played' | 'achievements' | 'names' | 'prices' | 'lowest' | 'done';
+export type Step = 'wishlist' | 'played' | 'taste' | 'achievements' | 'prices' | 'lowest' | 'done';
 
 export interface Progress {
 	step: Step;
@@ -47,7 +47,7 @@ interface LowestReply {
 export async function analyse(session: Session, opts: { force?: boolean; dealShare?: number }, onProgress: (p: Progress) => void): Promise<Analysis> {
 	const now = Date.now();
 	const cache: CacheData = loadCache(session.steamid);
-	const tasteStale = opts.force || now - cache.taste.updatedAt > TASTE_TTL_MS;
+	const profileStale = opts.force || now - cache.profile.updatedAt > TASTE_TTL_MS;
 	const pricesStale = opts.force || now - cache.prices.updatedAt > PRICES_TTL_MS;
 
 	let done = 0;
@@ -60,41 +60,34 @@ export async function analyse(session: Session, opts: { force?: boolean; dealSha
 	const wishlist = await getWishlist(session);
 	tick();
 
-	// Estimated plan; refined once the played games are known.
-	const missingTaste = wishlist.filter((id) => !cache.taste.games[id]);
-	const tasteIds = tasteStale ? wishlist : missingTaste;
-	const missingPrices = wishlist.filter((id) => !cache.prices.games[id]);
-	const priceIds = pricesStale ? wishlist : missingPrices;
-	total += tasteIds.length ? batchCount(tasteIds.length, RECOMMENDATION_BATCH) + 1 + 3 + 1 : 0;
+	const priceIds = pricesStale ? wishlist : wishlist.filter((id) => !cache.prices.games[id]);
 	total += batchCount(priceIds.length, STORE_BATCH) + 1;
+	if (profileStale) total += 1;
 
-	// Taste: Steam's engine, last played times, achievements of the played games.
-	if (tasteIds.length) {
-		enter('taste');
-		const recs = await getRecommendations(session, tasteIds, tick);
+	// What the player played: play time, tags, achievements.
+	if (profileStale) {
 		enter('played');
-		const lastPlayed = await getLastPlayed(session);
+		const owned = (await getOwnedGames(session)).filter((g) => g.minutes >= MIN_MINUTES);
 		tick();
-		const sources = [...new Set(recs.flatMap((r) => r.matches.map((m) => m.sourceApp)))];
-		total += batchCount(sources.length, ACHIEVEMENT_BATCH) - 3;
+		const ids = owned.map((g) => g.appid);
+		total += batchCount(ids.length, STORE_BATCH) + batchCount(ids.length, ACHIEVEMENT_BATCH);
+		enter('taste');
+		const items = Object.fromEntries((await getStoreItems(session, ids, tick)).map((i) => [i.appid, i]));
 		enter('achievements');
-		const achievements = await getAchievements(session, sources, tick);
-		const fresh: Record<number, Taste> = {};
-		for (const r of recs) fresh[r.appid] = tasteOf(r, lastPlayed, achievements, now / 1000);
-		// Games Steam's engine does not score (hardware) are remembered as such,
-		// so they are not asked for again on every run.
-		for (const id of tasteIds) fresh[id] ??= { score: 0, reasons: [], unscored: true };
-		cache.taste.games = tasteStale ? fresh : { ...cache.taste.games, ...fresh };
-		if (tasteStale) cache.taste.updatedAt = now;
-
-		// Names of the played games used as reasons.
-		const reasonIds = [...new Set(Object.values(fresh).flatMap((t) => t.reasons))].filter((id) => !cache.taste.names[id]);
-		total += batchCount(reasonIds.length, STORE_BATCH) - 1;
-		enter('names');
-		for (const it of await getStoreItems(session, reasonIds, tick)) cache.taste.names[it.appid] = it.name;
+		const achievements = await getAchievements(session, ids, tick);
+		done = Math.max(done, total - batchCount(priceIds.length, STORE_BATCH) - 1);
+		cache.profile.played = owned.map((g): PlayedGame => ({
+			appid: g.appid,
+			name: items[g.appid]?.name ?? '',
+			minutes: g.minutes,
+			lastPlayed: g.lastPlayed,
+			tags: items[g.appid]?.tags ?? [],
+			achievements: achievements[g.appid],
+		}));
+		cache.profile.updatedAt = now;
 	}
 
-	// Prices.
+	// Prices, tags and reviews of the wishlist.
 	if (priceIds.length) {
 		enter('prices');
 		const items = await getStoreItems(session, priceIds, tick);
@@ -110,15 +103,21 @@ export async function analyse(session: Session, opts: { force?: boolean; dealSha
 	const fullRefresh = now - cache.lowest.fullRefreshAt > LOWEST_FULL_REFRESH_MS;
 	const toFetch = fullRefresh ? buyable : buyable.filter((id) => !(id in cache.lowest.games));
 	if (toFetch.length && now >= cache.lowestBlockedUntil) {
-		// Millennium decodes a JSON string returned by Lua on its own; accept both forms.
-		const raw: unknown = await backend.getLowestPrices(JSON.stringify(toFetch), session.country);
-		const reply: LowestReply = typeof raw === 'string' ? JSON.parse(raw) : (raw as LowestReply);
-		reply.lowest ??= {};
-		const fetched = toFetch.slice(0, reply.done);
-		for (const id of fetched) cache.lowest.games[id] = reply.lowest[String(id)] ?? null;
-		if (reply.retryAfter) cache.lowestBlockedUntil = now + reply.retryAfter * 1000;
-		if (reply.error) error = `Augmented Steam: ${reply.error}`;
-		if (fullRefresh && reply.done === toFetch.length) cache.lowest.fullRefreshAt = now;
+		try {
+			// Millennium decodes a JSON string returned by Lua on its own; accept both forms.
+			const raw: unknown = await backend.getLowestPrices(JSON.stringify(toFetch), session.country);
+			const reply: LowestReply = typeof raw === 'string' ? JSON.parse(raw) : (raw as LowestReply);
+			reply.lowest ??= {};
+			const fetched = toFetch.slice(0, reply.done);
+			for (const id of fetched) cache.lowest.games[id] = reply.lowest[String(id)] ?? null;
+			if (reply.retryAfter) cache.lowestBlockedUntil = now + reply.retryAfter * 1000;
+			if (reply.error) error = `Augmented Steam: ${reply.error}`;
+			if (fullRefresh && reply.done === toFetch.length) cache.lowest.fullRefreshAt = now;
+		} catch (e) {
+			// The ranking goes on without the historical lows it does not have yet.
+			error = `Historical lows: ${e}`;
+			console.warn('[Wishlist Sommelier] historical lows unavailable', e);
+		}
 	}
 	for (const id of buyable) {
 		const price = cache.prices.games[id].price!;
@@ -130,14 +129,17 @@ export async function analyse(session: Session, opts: { force?: boolean; dealSha
 	saveCache(session.steamid, cache);
 	enter('done');
 
+	const tastes = tastesOf(wishlist, cache.prices.games, cache.profile.played, now / 1000);
+	const names: Record<number, string> = {};
+	for (const p of cache.profile.played) names[p.appid] = p.name;
 	const lowest: Record<number, number> = {};
 	for (const [id, v] of Object.entries(cache.lowest.games)) if (v != null) lowest[Number(id)] = v;
 
 	return {
-		ranked: rank(wishlist, cache.prices.games, cache.taste.games, lowest, opts.dealShare),
-		inputs: { wishlist, items: cache.prices.games, tastes: cache.taste.games, lowest },
-		names: cache.taste.names,
-		tasteUpdatedAt: cache.taste.updatedAt,
+		ranked: rank(wishlist, cache.prices.games, tastes, lowest, opts.dealShare),
+		inputs: { wishlist, items: cache.prices.games, tastes, lowest },
+		names,
+		tasteUpdatedAt: cache.profile.updatedAt,
 		pricesUpdatedAt: cache.prices.updatedAt,
 		lowestBlockedUntil: cache.lowestBlockedUntil,
 		lowestMissing: buyable.filter((id) => !(id in cache.lowest.games)).length,

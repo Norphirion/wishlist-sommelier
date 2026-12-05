@@ -7,10 +7,9 @@ const en = {
 	analysing: 'The sommelier is tasting your wishlist…',
 	steps: {
 		wishlist: 'reading your wishlist',
-		taste: 'analysing your tastes',
 		played: 'checking what you played',
+		taste: 'analysing your tastes',
 		achievements: 'checking your achievements',
-		names: 'naming your favourites',
 		prices: 'checking prices',
 		lowest: 'checking historical lows',
 		done: 'done',
@@ -23,6 +22,7 @@ const en = {
 	sliderHint: 'Lean the ranking towards deals or towards your tastes',
 	lowestBlocked: (time: string) => `Historical lows unavailable until ${time}, ranked without them`,
 	failed: 'The analysis failed. Try Refresh in a moment.',
+	signIn: 'Sign in to the Steam store (top right of the store) to use Worth It, then click Refresh.',
 	forYou: 'For you',
 	because: 'because you enjoyed',
 	ago: (ms: number) => {
@@ -41,10 +41,9 @@ const fr: typeof en = {
 	analysing: 'Le sommelier goûte votre wishlist…',
 	steps: {
 		wishlist: 'lecture de votre wishlist',
+		played: 'vos jeux joués',
 		taste: 'analyse de vos goûts',
-		played: 'vos parties récentes',
 		achievements: 'vos succès',
-		names: 'vos jeux préférés',
 		prices: 'vérification des prix',
 		lowest: 'prix les plus bas',
 		done: 'terminé',
@@ -57,6 +56,7 @@ const fr: typeof en = {
 	sliderHint: 'Orienter le classement vers les bonnes affaires ou vers vos goûts',
 	lowestBlocked: (time) => `Prix historiques indisponibles jusqu'à ${time}, classement sans ce critère`,
 	failed: "L'analyse a échoué. Réessayez Actualiser dans un moment.",
+	signIn: "Connectez-vous au magasin Steam (en haut à droite du magasin) pour utiliser Worth It, puis cliquez sur Actualiser.",
 	forYou: 'Pour vous',
 	because: 'parce que vous avez aimé',
 	ago: (ms) => {

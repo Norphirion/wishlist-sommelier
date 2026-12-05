@@ -15,7 +15,8 @@ const COUNT_TEXT = /^\s*\d[\d\s.,  ]*\s+\p{L}+\s*$/u;
 
 export type BarState =
 	| { kind: 'progress'; progress: Progress }
-	| { kind: 'ready'; updatedAt: number; rated: number; dealShare: number; notice?: string };
+	| { kind: 'ready'; updatedAt: number; rated: number; dealShare: number; notice?: string }
+	| { kind: 'message'; text: string };
 
 /**
  * The "697 items" count: the first short leaf text made of a number and one
@@ -92,6 +93,16 @@ export class Bar {
 		button.className = buttonClasses(this.sortButton());
 		button.style.cssText = 'flex:0 0 auto;width:auto;padding:10px 14px 8px;';
 		button.textContent = t.refresh;
+
+		if (state.kind === 'message') {
+			const message = document.createElement('span');
+			message.style.cssText = 'font-size:12px;color:#fff;';
+			message.textContent = state.text;
+			text.appendChild(message);
+			button.addEventListener('click', () => this.onRefresh());
+			el.append(glass, text, button);
+			return;
+		}
 
 		if (state.kind === 'progress') {
 			const { step, done, total } = state.progress;
